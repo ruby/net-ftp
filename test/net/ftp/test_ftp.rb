@@ -69,6 +69,87 @@ class FTPTest < Test::Unit::TestCase
     end
   end
 
+  def test_max_response_size_default
+    ftp = Net::FTP.new
+    assert_equal(Net::FTP::DEFAULT_MAX_RESPONSE_SIZE, ftp.max_response_size)
+    ftp = Net::FTP.new(nil, max_response_size: 1024)
+    assert_equal(1024, ftp.max_response_size)
+    ftp = Net::FTP.new(nil, max_response_size: nil)
+    assert_equal(nil, ftp.max_response_size)
+  end
+
+  def test_response_line_too_large
+    server = create_ftp_server { |sock|
+      sock.print("220 " + "x" * 1000)
+    }
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: 100)
+      assert_raise(Net::FTPResponseTooLargeError) do
+        ftp.connect(SERVER_ADDR, server.port)
+      end
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
+  def test_multiline_response_too_large
+    server = create_ftp_server { |sock|
+      sock.print("220-(test_ftp).\r\n")
+      100.times do
+        sock.print("220-Every line here is well under the limit.\r\n")
+      end
+      sock.print("220 Done.\r\n")
+    }
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: 200)
+      assert_raise(Net::FTPResponseTooLargeError) do
+        ftp.connect(SERVER_ADDR, server.port)
+      end
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
+  def test_multiline_response_within_max_response_size
+    server = create_ftp_server { |sock|
+      sock.print("220-Hello.\r\n220-World.\r\n220 Ready.\r\n")
+      sock.gets
+      sock.print("221 Goodbye.\r\n")
+    }
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: 100)
+      ftp.connect(SERVER_ADDR, server.port)
+      assert_equal("220-Hello.\n220-World.\n220 Ready.\n", ftp.last_response)
+      ftp.quit
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
+  def test_response_without_max_response_size
+    server = create_ftp_server { |sock|
+      sock.print("220-(test_ftp).\r\n")
+      100.times do
+        sock.print("220-No limit is in effect.\r\n")
+      end
+      sock.print("220 Done.\r\n")
+      sock.gets
+      sock.print("221 Goodbye.\r\n")
+    }
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: nil)
+      ftp.connect(SERVER_ADDR, server.port)
+      assert_equal(102, ftp.last_response.count("\n"))
+      ftp.quit
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
   FakeSocket = Struct.new(:remote_address)
   FakeAddress = Struct.new(:ip_address)
 
