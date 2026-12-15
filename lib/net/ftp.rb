@@ -343,7 +343,12 @@ module Net
       begin
         yield
       ensure
-        self.binary = oldmode
+        if closed?
+          # A transfer that was left early may have closed the connection.
+          @binary = oldmode
+        else
+          self.binary = oldmode
+        end
       end
     end
     private :with_binary
@@ -624,6 +629,44 @@ module Net
     end
     private :transfercmd
 
+    # Opens a data connection with +cmd+, yields it and closes it. The caller
+    # reads the final reply of the transfer.
+    #
+    # If the block is left early (with break, an exception or a timeout), the
+    # final reply is read here instead, so that the next command does not get
+    # it as its own reply.
+    def transfer(cmd, rest_offset = nil) # :nodoc:
+      conn = transfercmd(cmd, rest_offset)
+      reply_pending = true
+      begin
+        yield(conn)
+        conn.shutdown(Socket::SHUT_WR) rescue nil
+        conn.read_timeout = 1
+        conn.read rescue nil
+        reply_pending = false
+      rescue Errno::EPIPE
+        # storbinary and storlines read the reply for EPIPE themselves.
+        reply_pending = false
+        raise
+      ensure
+        conn.close
+        discard_final_reply if reply_pending
+      end
+    end
+    private :transfer
+
+    # Reads and drops the final reply of a transfer that was left early. If it
+    # cannot be read, the control connection is closed, because every later
+    # command would read the reply of the command before it.
+    def discard_final_reply # :nodoc:
+      getresp
+    rescue FTPError
+      # A 4xx or 5xx reply such as 426 also ends the transfer.
+    rescue StandardError
+      @sock.close rescue nil
+    end
+    private :discard_final_reply
+
     #
     # Logs in to the remote host.  The session must have been
     # previously connected.  If +user+ is the string "anonymous" and
@@ -666,16 +709,10 @@ module Net
     def retrbinary(cmd, blocksize, rest_offset = nil) # :yield: data
       synchronize do
         with_binary(true) do
-          begin
-            conn = transfercmd(cmd, rest_offset)
+          transfer(cmd, rest_offset) do |conn|
             while data = conn.read(blocksize)
               yield(data)
             end
-            conn.shutdown(Socket::SHUT_WR) rescue nil
-            conn.read_timeout = 1
-            conn.read rescue nil
-          ensure
-            conn.close if conn
           end
           voidresp
         end
@@ -691,16 +728,10 @@ module Net
     def retrlines(cmd) # :yield: line
       synchronize do
         with_binary(false) do
-          begin
-            conn = transfercmd(cmd)
+          transfer(cmd) do |conn|
             while line = conn.gets
               yield(line.sub(/\r?\n\z/, ""), !line.match(/\n\z/).nil?)
             end
-            conn.shutdown(Socket::SHUT_WR) rescue nil
-            conn.read_timeout = 1
-            conn.read rescue nil
-          ensure
-            conn.close if conn
           end
           voidresp
         end
@@ -719,17 +750,11 @@ module Net
       end
       synchronize do
         with_binary(true) do
-          begin
-            conn = transfercmd(cmd)
+          transfer(cmd) do |conn|
             while buf = file.read(blocksize)
               conn.write(buf)
               yield(buf) if block_given?
             end
-            conn.shutdown(Socket::SHUT_WR) rescue nil
-            conn.read_timeout = 1
-            conn.read rescue nil
-          ensure
-            conn.close if conn
           end
           voidresp
         end
@@ -752,8 +777,7 @@ module Net
     def storlines(cmd, file) # :yield: line
       synchronize do
         with_binary(false) do
-          begin
-            conn = transfercmd(cmd)
+          transfer(cmd) do |conn|
             while buf = file.gets
               if buf[-2, 2] != CRLF
                 buf = buf.chomp + CRLF
@@ -761,11 +785,6 @@ module Net
               conn.write(buf)
               yield(buf) if block_given?
             end
-            conn.shutdown(Socket::SHUT_WR) rescue nil
-            conn.read_timeout = 1
-            conn.read rescue nil
-          ensure
-            conn.close if conn
           end
           getresp # The response might be important when connected to a mainframe
         end
