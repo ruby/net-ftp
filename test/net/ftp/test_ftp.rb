@@ -178,6 +178,24 @@ class FTPTest < Test::Unit::TestCase
     end
   end
 
+  def test_set_socket_with_plain_socket
+    server = create_ftp_server { |sock|
+      sock.print("220 (test_ftp).\r\n")
+      sock.gets
+      sock.print("200 NOOP ok.\r\n")
+    }
+    begin
+      ftp = Net::FTP.new
+      ftp.set_socket(TCPSocket.new(SERVER_ADDR, server.port))
+      assert_equal("220 (test_ftp).\n", ftp.last_response)
+      ftp.noop
+      assert_equal("200 NOOP ok.\n", ftp.last_response)
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
   FakeSocket = Struct.new(:remote_address)
   FakeAddress = Struct.new(:ip_address)
 

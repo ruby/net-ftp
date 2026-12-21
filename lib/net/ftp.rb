@@ -444,6 +444,7 @@ module Net
     #
     # May raise FTPReplyError if +get_greeting+ is false.
     def set_socket(sock, get_greeting = true)
+      sock = BufferedSocket.new(sock, read_timeout: @read_timeout) unless sock.is_a?(BufferedSocket)
       synchronize do
         @sock = sock
         if get_greeting
