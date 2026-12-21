@@ -95,17 +95,17 @@ class FTPTest < Test::Unit::TestCase
 
   def test_multiline_response_too_large
     server = create_ftp_server { |sock|
-      sock.print("220-(test_ftp).\r\n")
-      100.times do
-        sock.print("220-Every line here is well under the limit.\r\n")
-      end
-      sock.print("220 Done.\r\n")
+      sock.print("220-(test_ftp).\r\n" +
+                 "220-Every line here is well under the limit.\r\n" * 100 +
+                 "220 Done.\r\n")
     }
     begin
       ftp = Net::FTP.new(nil, max_response_size: 200)
-      assert_raise(Net::FTPResponseTooLargeError) do
+      e = assert_raise(Net::FTPResponseTooLargeError) do
         ftp.connect(SERVER_ADDR, server.port)
       end
+      assert_equal("response exceeded the 200 byte limit", e.message)
+      assert_equal(true, ftp.closed?)
     ensure
       ftp.close if ftp
       server.close

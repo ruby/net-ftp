@@ -148,10 +148,10 @@ module Net
 
     # Maximum number of bytes a single response from the server may occupy,
     # continuation lines included.  A response that grows past this raises
-    # Net::FTPResponseTooLargeError instead of being buffered, so a server
-    # that never sends a line terminator or never ends a multiline reply
-    # cannot exhaust memory.  Set it to +nil+ to read without a limit.
-    # The default value is 8 MiB.
+    # Net::FTPResponseTooLargeError and closes the connection instead of being
+    # buffered, so a server that never sends a line terminator or never ends a
+    # multiline reply cannot exhaust memory.  Set it to +nil+ to read without
+    # a limit.  The default value is 8 MiB.
     attr_accessor :max_response_size
 
     # The server's welcome message.
@@ -476,6 +476,8 @@ module Net
     private :putline
 
     def raise_response_too_large # :nodoc:
+      # The rest of the response would be taken for the reply to the next command.
+      @sock.close
       raise FTPResponseTooLargeError,
         "response exceeded the #{@max_response_size} byte limit"
     end
