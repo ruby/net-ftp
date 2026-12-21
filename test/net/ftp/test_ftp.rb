@@ -150,6 +150,34 @@ class FTPTest < Test::Unit::TestCase
     end
   end
 
+  def test_close_does_not_read_without_limit
+    server = TCPServer.new(SERVER_ADDR, 0)
+    written = 0
+    @thread = Thread.start do
+      sock = server.accept
+      begin
+        sock.print("220 (test_ftp).\r\n")
+        chunk = "x" * 65536
+        while written < 64 * 1024 * 1024
+          written += sock.write(chunk)
+        end
+      rescue Errno::EPIPE, Errno::ECONNRESET, Errno::ECONNABORTED, Errno::EPROTOTYPE
+      ensure
+        sock.close
+      end
+    end
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: 1024)
+      ftp.connect(SERVER_ADDR, server.addr[1])
+      ftp.close
+      @thread.join
+      assert_operator(written, :<, 64 * 1024 * 1024)
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
   FakeSocket = Struct.new(:remote_address)
   FakeAddress = Struct.new(:ip_address)
 

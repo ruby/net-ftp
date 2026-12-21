@@ -1430,7 +1430,7 @@ module Net
         begin
           @sock.shutdown(Socket::SHUT_WR) rescue nil
           orig, self.read_timeout = self.read_timeout, 3
-          @sock.read rescue nil
+          @sock.read(@max_response_size) rescue nil
         ensure
           @sock.close
           self.read_timeout = orig
