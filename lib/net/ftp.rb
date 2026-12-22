@@ -33,6 +33,7 @@ module Net
   class FTPPermError < FTPError; end
   class FTPProtoError < FTPError; end
   class FTPConnectionError < FTPError; end
+  class FTPResponseTooLargeError < FTPError; end
   # :startdoc:
 
   #
@@ -93,6 +94,7 @@ module Net
     FTP_PORT = 21
     CRLF = "\r\n"
     DEFAULT_BLOCKSIZE = BufferedIO::BUFSIZE
+    DEFAULT_MAX_RESPONSE_SIZE = 8 * 1024 * 1024
     @@default_passive = true
     # :startdoc:
 
@@ -143,6 +145,14 @@ module Net
       @sock.read_timeout = sec
       @read_timeout = sec
     end
+
+    # Maximum number of bytes a single response from the server may occupy,
+    # continuation lines included.  A response that grows past this raises
+    # Net::FTPResponseTooLargeError and closes the connection instead of being
+    # buffered, so a server that never sends a line terminator or never ends a
+    # multiline reply cannot exhaust memory.  Set it to +nil+ to read without
+    # a limit.  The default value is 8 MiB.
+    attr_accessor :max_response_size
 
     # The server's welcome message.
     attr_reader :welcome
@@ -221,6 +231,9 @@ module Net
     #                          handshake.
     #                          See Net::FTP#ssl_handshake_timeout for
     #                          details.  Default: +nil+.
+    # max_response_size::  Maximum number of bytes a single response may
+    #                      occupy.  See Net::FTP#max_response_size for
+    #                      details.  Default: 8 MiB.
     # use_pasv_ip::  When +true+, use the IP address in PASV responses.
     #                Otherwise, it uses the same IP address for the control
     #                connection.  Default: +false+.
@@ -301,6 +314,7 @@ module Net
       @ssl_handshake_timeout = options[:ssl_handshake_timeout]
       @read_timeout = options[:read_timeout] || 60
       @use_pasv_ip = options[:use_pasv_ip] || false
+      @max_response_size = options.fetch(:max_response_size, DEFAULT_MAX_RESPONSE_SIZE)
       if host
         connect(host, options[:port] || FTP_PORT)
         if options[:username]
@@ -430,6 +444,7 @@ module Net
     #
     # May raise FTPReplyError if +get_greeting+ is false.
     def set_socket(sock, get_greeting = true)
+      sock = BufferedSocket.new(sock, read_timeout: @read_timeout) unless sock.is_a?(BufferedSocket)
       synchronize do
         @sock = sock
         if get_greeting
@@ -461,27 +476,44 @@ module Net
     end
     private :putline
 
-    # Reads a line from the sock.  If EOF, then it will raise EOFError
-    def getline # :nodoc:
-      line = @sock.readline # if get EOF, raise EOFError
+    def raise_response_too_large # :nodoc:
+      # The rest of the response would be taken for the reply to the next command.
+      @sock.close
+      raise FTPResponseTooLargeError,
+        "response exceeded the #{@max_response_size} byte limit"
+    end
+    private :raise_response_too_large
+
+    # Reads a line from the sock.  If EOF, then it will raise EOFError.
+    # +limit+ is the number of bytes the line may occupy, terminator
+    # included; +nil+ reads without a limit.
+    def getline(limit = nil) # :nodoc:
+      raise_response_too_large if limit && limit < 1
+      line = @sock.readline(limit: limit) # if get EOF, raise EOFError
       line.sub!(/(\r\n|\n|\r)\z/n, "")
       debug_print "get: #{sanitize(line)}"
       return line
+    rescue Net::ReadLimitExceeded
+      raise_response_too_large
     end
     private :getline
 
     # Receive a section of lines until the response code's match.
     def getmultiline # :nodoc:
-      lines = []
-      lines << getline
-      code = lines.last.slice(/\A([0-9a-zA-Z]{3})-/, 1)
+      limit = @max_response_size
+      line = getline(limit)
+      response = line + "\n"
+      code = line.slice(/\A([0-9a-zA-Z]{3})-/, 1)
       if code
         delimiter = code + " "
-        begin
-          lines << getline
-        end until lines.last.start_with?(delimiter)
+        until line.start_with?(delimiter)
+          # What is left of the budget, so continuation lines are bounded in
+          # aggregate and not just one at a time.
+          line = getline(limit && limit - response.bytesize)
+          response << line << "\n"
+        end
       end
-      return lines.join("\n") + "\n"
+      return response
     end
     private :getmultiline
 
@@ -1399,7 +1431,7 @@ module Net
         begin
           @sock.shutdown(Socket::SHUT_WR) rescue nil
           orig, self.read_timeout = self.read_timeout, 3
-          @sock.read rescue nil
+          @sock.read(@max_response_size) rescue nil
         ensure
           @sock.close
           self.read_timeout = orig
@@ -1527,13 +1559,13 @@ module Net
         end
       end
 
-      def gets
-        line = readuntil("\n", true)
+      def gets(limit: nil)
+        line = readuntil("\n", true, limit: limit)
         return line.empty? ? nil : line
       end
 
-      def readline
-        line = gets
+      def readline(limit: nil)
+        line = gets(limit: limit)
         if line.nil?
           raise EOFError, "end of file reached"
         end

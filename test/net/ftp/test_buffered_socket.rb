@@ -32,6 +32,25 @@ class BufferedSocketTest < Test::Unit::TestCase
     assert_equal("bar", sock.gets)
   end
 
+  def test_gets_within_limit
+    sock = create_buffered_socket("foo\nbar\n")
+    assert_equal("foo\n", sock.gets(limit: 4))
+  end
+
+  def test_gets_over_limit
+    sock = create_buffered_socket("foobar\n")
+    assert_raise(Net::ReadLimitExceeded) do
+      sock.gets(limit: 4)
+    end
+  end
+
+  def test_readline_over_limit
+    sock = create_buffered_socket("foobar\n")
+    assert_raise(Net::ReadLimitExceeded) do
+      sock.readline(limit: 4)
+    end
+  end
+
   def test_read_nil
     sock = create_buffered_socket("foo\nbar")
     assert_equal("foo\nbar", sock.read)
