@@ -29,6 +29,6 @@ Gem::Specification.new do |spec|
   end
   spec.require_paths = ["lib"]
 
-  spec.add_dependency "net-protocol"
+  spec.add_dependency "net-protocol", ">= 0.3.0"
   spec.add_dependency "time"
 end

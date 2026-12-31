@@ -69,6 +69,133 @@ class FTPTest < Test::Unit::TestCase
     end
   end
 
+  def test_max_response_size_default
+    ftp = Net::FTP.new
+    assert_equal(Net::FTP::DEFAULT_MAX_RESPONSE_SIZE, ftp.max_response_size)
+    ftp = Net::FTP.new(nil, max_response_size: 1024)
+    assert_equal(1024, ftp.max_response_size)
+    ftp = Net::FTP.new(nil, max_response_size: nil)
+    assert_equal(nil, ftp.max_response_size)
+  end
+
+  def test_response_line_too_large
+    server = create_ftp_server { |sock|
+      sock.print("220 " + "x" * 1000)
+    }
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: 100)
+      assert_raise(Net::FTPResponseTooLargeError) do
+        ftp.connect(SERVER_ADDR, server.port)
+      end
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
+  def test_multiline_response_too_large
+    server = create_ftp_server { |sock|
+      sock.print("220-(test_ftp).\r\n" +
+                 "220-Every line here is well under the limit.\r\n" * 100 +
+                 "220 Done.\r\n")
+    }
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: 200)
+      e = assert_raise(Net::FTPResponseTooLargeError) do
+        ftp.connect(SERVER_ADDR, server.port)
+      end
+      assert_equal("response exceeded the 200 byte limit", e.message)
+      assert_equal(true, ftp.closed?)
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
+  def test_multiline_response_within_max_response_size
+    server = create_ftp_server { |sock|
+      sock.print("220-Hello.\r\n220-World.\r\n220 Ready.\r\n")
+      sock.gets
+      sock.print("221 Goodbye.\r\n")
+    }
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: 100)
+      ftp.connect(SERVER_ADDR, server.port)
+      assert_equal("220-Hello.\n220-World.\n220 Ready.\n", ftp.last_response)
+      ftp.quit
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
+  def test_response_without_max_response_size
+    server = create_ftp_server { |sock|
+      sock.print("220-(test_ftp).\r\n")
+      100.times do
+        sock.print("220-No limit is in effect.\r\n")
+      end
+      sock.print("220 Done.\r\n")
+      sock.gets
+      sock.print("221 Goodbye.\r\n")
+    }
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: nil)
+      ftp.connect(SERVER_ADDR, server.port)
+      assert_equal(102, ftp.last_response.count("\n"))
+      ftp.quit
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
+  def test_close_does_not_read_without_limit
+    server = TCPServer.new(SERVER_ADDR, 0)
+    written = 0
+    @thread = Thread.start do
+      sock = server.accept
+      begin
+        sock.print("220 (test_ftp).\r\n")
+        chunk = "x" * 65536
+        while written < 64 * 1024 * 1024
+          written += sock.write(chunk)
+        end
+      rescue Errno::EPIPE, Errno::ECONNRESET, Errno::ECONNABORTED, Errno::EPROTOTYPE
+      ensure
+        sock.close
+      end
+    end
+    begin
+      ftp = Net::FTP.new(nil, max_response_size: 1024)
+      ftp.connect(SERVER_ADDR, server.addr[1])
+      ftp.close
+      @thread.join
+      assert_operator(written, :<, 64 * 1024 * 1024)
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
+  def test_set_socket_with_plain_socket
+    server = create_ftp_server { |sock|
+      sock.print("220 (test_ftp).\r\n")
+      sock.gets
+      sock.print("200 NOOP ok.\r\n")
+    }
+    begin
+      ftp = Net::FTP.new
+      ftp.set_socket(TCPSocket.new(SERVER_ADDR, server.port))
+      assert_equal("220 (test_ftp).\n", ftp.last_response)
+      ftp.noop
+      assert_equal("200 NOOP ok.\n", ftp.last_response)
+    ensure
+      ftp.close if ftp
+      server.close
+    end
+  end
+
   FakeSocket = Struct.new(:remote_address)
   FakeAddress = Struct.new(:ip_address)
 
